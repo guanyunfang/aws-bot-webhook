@@ -1,0 +1,13 @@
+.deploy/
+config.local.json
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+*.zip
+*token*.txt
+*token*.json
+*lease*.json
+.DS_Store

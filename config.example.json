@@ -1,0 +1,14 @@
+{
+  "name": "bot-webhook-demo",
+  "region": "us-east-1",
+  "profile": "default",
+  "mail_from": "sender@example.com",
+  "mail_to": "recipient@example.com",
+  "ses_identity": "sender@example.com",
+  "model_id": "amazon.nova-lite-v1:0",
+  "identities": {
+    "demo-bot": {"agent": "demo-bot", "owner": "owner@example.com"},
+    "reply-bot": {"agent": "reply-bot", "owner": "owner@example.com"}
+  },
+  "ai_sources": ["demo-bot"]
+}
