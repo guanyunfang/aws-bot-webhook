@@ -9,6 +9,16 @@ sqs = boto3.client('sqs')
 ses = boto3.client('sesv2')
 table = boto3.resource('dynamodb').Table(os.environ['STATE_TABLE'])
 
+def identity_summary(envelope):
+    # Compatibility with messages queued before identityVersion=1.
+    sender = envelope.get('sender') or envelope['customer']
+    owner = envelope.get('owner') or '未绑定'
+    delegated = envelope.get('onBehalfOf') or '无已验证用户委托（Bot 自主调用）'
+    return ('Sender（认证 Bot）: '+sender+'\nAgent（显示名称）: '+envelope['agent']+
+            '\nOwner（负责人，仅用于联系）: '+owner+
+            '\nOnBehalfOf（已验证委托用户）: '+delegated)
+
+
 def process(record):
     env = json.loads(record['body']); key = env['dedupKey']; payload = env['payload']
     old = table.get_item(Key={'pk': key}, ConsistentRead=True).get('Item', {})
@@ -33,7 +43,7 @@ def process(record):
 
     # Do not follow caller-supplied recipient addresses. Only configured recipients receive mail.
     if not old.get('sesMessageId'):
-        body = ('Agent: '+env['agent']+'\n负责人邮箱: '+str(env.get('owner') or '未绑定（请求体中的邮箱仅为自报）')+
+        body = (identity_summary(env)+
                 '\nMessage ID: '+env['messageId']+'\nReceipt ID: '+env['receiptId']+
                 '\n接收时间 UTC: '+env['receivedAt']+'\n\n'+json.dumps(payload, ensure_ascii=False, indent=2))
         args = {'FromEmailAddress': os.environ['MAIL_FROM'], 'Destination': {'ToAddresses': [os.environ['MAIL_TO']]},

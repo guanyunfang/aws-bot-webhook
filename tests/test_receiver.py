@@ -73,6 +73,36 @@ class ReceiverTests(unittest.TestCase):
         self.invoke()
         self.assertRegex(self.calls[0]['MessageGroupId'], r'^[a-f0-9]{64}$')
 
+    def test_sender_is_credential_identity_and_claims_are_separate(self):
+        response = self.invoke({'sender': 'admin', 'owner': 'admin@example.com', 'agent': 'fake'})
+        identity = json.loads(response['body'])
+        self.assertEqual(identity['sender'], 'demo-bot')
+        self.assertIsNone(identity['onBehalfOf'])
+        self.assertEqual(identity['owner'], 'owner@example.com')
+        envelope = json.loads(self.calls[0]['MessageBody'])
+        self.assertEqual(envelope['callerClaims']['sender'], 'admin')
+        self.assertNotIn('sender', envelope['payload'])
+        self.assertNotIn('owner', envelope['payload'])
+
+    def test_unverified_delegation_rejected_without_queueing(self):
+        for value in ('owner@example.com', '', {'email': 'owner@example.com'}, False):
+            response = self.invoke({'onBehalfOf': value})
+            self.assertEqual(response['statusCode'], 403)
+            self.assertEqual(json.loads(response['body'])['code'], 'UNVERIFIED_DELEGATION')
+        self.assertEqual(self.calls, [])
+
+    def test_null_delegation_is_bot_call_not_owner_impersonation(self):
+        result = json.loads(self.invoke({'onBehalfOf': None})['body'])
+        self.assertEqual(result['identityVersion'], 1)
+        self.assertIsNone(result['onBehalfOf'])
+
+    def test_missing_owner_does_not_invent_user(self):
+        os.environ['IDENTITIES'] = '{}'
+        result = json.loads(self.invoke()['body'])
+        self.assertEqual(result['sender'], 'demo-bot')
+        self.assertIsNone(result['owner'])
+        self.assertIsNone(result['onBehalfOf'])
+
     def test_queue_failure_never_reports_success(self):
         self.fail = True
         with self.assertRaises(RuntimeError):

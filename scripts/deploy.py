@@ -35,6 +35,8 @@ def main():
         raise RuntimeError('.deploy already exists. Inspect its state before deploying again.')
     directory.mkdir(mode=0o700)
     state = {'name': name, 'region': region, 'aiRoute': 'local'}
+    tags = {'auto-delete': 'no', 'Application': 'bot-callback'}
+    tag_list = [{'Key': k, 'Value': v} for k, v in tags.items()]
 
     def save():
         temp = directory/'resources.tmp'
@@ -79,13 +81,13 @@ def main():
                       'MessageRetentionPeriod': '1209600', 'ReceiveMessageWaitTimeSeconds': '20'}
         dlq_name = name+'-'+label+'-dlq.fifo'
         dlq = aws('sqs', 'create-queue', '--queue-name', dlq_name,
-                  '--attributes', json.dumps(attributes))['QueueUrl']
+                  '--attributes', json.dumps(attributes), '--tags', json.dumps(tags))['QueueUrl']
         dlq_arn = aws('sqs', 'get-queue-attributes', '--queue-url', dlq,
                       '--attribute-names', 'QueueArn')['Attributes']['QueueArn']
         attributes.update(VisibilityTimeout='900', RedrivePolicy=json.dumps(
             {'deadLetterTargetArn': dlq_arn, 'maxReceiveCount': '5'}))
         queue = aws('sqs', 'create-queue', '--queue-name', name+'-'+label+'.fifo',
-                    '--attributes', json.dumps(attributes))['QueueUrl']
+                    '--attributes', json.dumps(attributes), '--tags', json.dumps(tags))['QueueUrl']
         arn = aws('sqs', 'get-queue-attributes', '--queue-url', queue,
                   '--attribute-names', 'QueueArn')['Attributes']['QueueArn']
         state[label] = {'url': queue, 'arn': arn, 'dlqUrl': dlq, 'dlqArn': dlq_arn}
@@ -95,27 +97,31 @@ def main():
             '--dimensions', json.dumps([{'Name': 'QueueName', 'Value': dlq_name}]),
             '--statistic', 'Maximum', '--period', '60', '--evaluation-periods', '1',
             '--threshold', '0', '--comparison-operator', 'GreaterThanThreshold',
-            '--treat-missing-data', 'notBreaching')
+            '--treat-missing-data', 'notBreaching', '--tags', json.dumps(tag_list))
 
     table = name+'-state'
     aws('dynamodb', 'create-table', '--table-name', table,
         '--attribute-definitions', 'AttributeName=pk,AttributeType=S',
-        '--key-schema', 'AttributeName=pk,KeyType=HASH', '--billing-mode', 'PAY_PER_REQUEST')
+        '--key-schema', 'AttributeName=pk,KeyType=HASH', '--billing-mode', 'PAY_PER_REQUEST',
+        '--deletion-protection-enabled', '--tags', json.dumps(tag_list))
     state['table'] = table
     save()
     aws('dynamodb', 'wait', 'table-exists', '--table-name', table)
     aws('dynamodb', 'update-time-to-live', '--table-name', table,
         '--time-to-live-specification', 'Enabled=true,AttributeName=expiresAt')
 
+    aws('dynamodb', 'update-continuous-backups', '--table-name', table,
+        '--point-in-time-recovery-specification', 'PointInTimeRecoveryEnabled=true')
+
     def create_function(source, env, permissions, timeout):
         function = name+'-'+source
         log = '/aws/lambda/'+function
-        aws('logs', 'create-log-group', '--log-group-name', log)
+        aws('logs', 'create-log-group', '--log-group-name', log, '--tags', json.dumps(tags))
         aws('logs', 'put-retention-policy', '--log-group-name', log, '--retention-in-days', '7')
         trust = {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow',
             'Principal': {'Service': 'lambda.amazonaws.com'}, 'Action': 'sts:AssumeRole'}]}
         role = aws('iam', 'create-role', '--role-name', function,
-                   '--assume-role-policy-document', json.dumps(trust))['Role']['Arn']
+                   '--assume-role-policy-document', json.dumps(trust), '--tags', json.dumps(tag_list))['Role']['Arn']
         state[source+'Function'] = function
         state[source+'Role'] = role
         save()
@@ -131,7 +137,7 @@ def main():
                 result = aws('lambda', 'create-function', '--function-name', function,
                     '--runtime', 'python3.13', '--role', role, '--handler', source+'.handler',
                     '--timeout', str(timeout), '--memory-size', '256', '--zip-file', 'fileb://'+str(archive),
-                    '--environment', json.dumps({'Variables': env}))
+                    '--environment', json.dumps({'Variables': env}), '--tags', json.dumps(tags))
                 break
             except RuntimeError as exc:
                 if 'cannot be assumed' not in str(exc) or attempt == 11:
@@ -169,7 +175,7 @@ def main():
     receiver_arn = create_function('receiver', {'CUSTOMER_TOKENS': json.dumps(hashes),
         'IDENTITIES': json.dumps(identities), 'INBOX_URL': state['inbox']['url']},
         [{'Effect': 'Allow', 'Action': 'sqs:SendMessage', 'Resource': state['inbox']['arn']}], 10)
-    api = aws('apigatewayv2', 'create-api', '--name', name, '--protocol-type', 'HTTP')
+    api = aws('apigatewayv2', 'create-api', '--name', name, '--protocol-type', 'HTTP', '--tags', json.dumps(tags))
     state['apiId'] = api['ApiId']
     state['callbackUrl'] = api['ApiEndpoint']+'/callback'
     save()
